@@ -10,7 +10,7 @@ Der Sortierer holt neue Mails per IMAP und lässt eine lokale KI entscheiden, wo
 - **Mit Abnahme:** unsichere Fälle; Finanzen, Verträge/Ämter und Termine/Reisen; Spam- und Phishing-Verdacht; neu gelernte Absender-Regeln.
 - **Nur menschlich:** Kategorien festlegen, Zugangsdaten, persönliche Mails, Löschen, Antworten und Newsletter abbestellen. Das Programm kann diese Dinge gar nicht.
 
-Wie die Einstufung zustande kommt (5 Kriterien, 14 Arbeitsschritte), steht in [ANALYSE.md](ANALYSE.md). Welches Modell warum gewählt wurde, steht in [MODELLTEST.md](MODELLTEST.md).
+Wie die Einstufung zustande kommt (5 Kriterien, 14 Arbeitsschritte), steht in [ANALYSE.md](ANALYSE.md). Welches Modell warum gewählt wurde, steht in [MODELLTEST.md](MODELLTEST.md). Mit welchen Prompts das Projekt entstanden ist, steht in [PROMPTS.md](PROMPTS.md).
 
 ## Schnellstart
 
@@ -90,6 +90,7 @@ konfig.beispiel.json   Vorlage für konfig.json
 modelltest.py          Modellvergleich auf den Test-Mails
 ANALYSE.md             Kriterien und Einstufung der Arbeitsschritte
 MODELLTEST.md          Ergebnisse des Modellvergleichs
+PROMPTS.md             die Prompts, mit denen das Projekt entstanden ist
 docs/                  Übersichtsgrafik (HTML und PNG)
 testdaten/             erfundene Test-Mails, Testergebnisse, Tests, Demo-Generator
 ```
