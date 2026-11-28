@@ -1,13 +1,13 @@
 """Lokale KI-Klassifizierung von E-Mails über Ollama.
 
 Zwei Backends:
-  - "entscheidung": Entscheidungsmodelle wie nimble (Endpoint /v1/systemone).
-    Liefert echte Wahrscheinlichkeiten pro Kategorie.
-  - "chat": normale Chatmodelle wie gemma4 (Endpoint /api/chat) mit
-    JSON-Schema-Ausgabe. Die Sicherheit wird aus den Token-Wahrscheinlichkeiten
-    (logprobs) berechnet.
+  - "chat": normale Chatmodelle (Endpoint /api/chat) mit JSON-Schema-Ausgabe.
+    Die Sicherheit wird aus den Token-Wahrscheinlichkeiten (logprobs) berechnet.
+    Getestet mit qwen3:4b-instruct (Standard) und granite4:micro-h.
+  - "entscheidung": Entscheidungsmodelle wie nimble (Endpoint /v1/systemone),
+    die echte Wahrscheinlichkeiten pro Kategorie liefern. Nicht getestet.
 
-Es werden ausschließlich Anfragen an localhost geschickt.
+Es werden ausschließlich Anfragen an localhost geschickt, nie über einen Proxy.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -22,6 +23,10 @@ from dataclasses import dataclass
 from ressourcen import Waechter, threads_fuer_ollama
 
 ERLAUBTE_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+# Eigener Opener ohne Proxy: urllib würde sonst HTTP_PROXY/ALL_PROXY oder den
+# System-Proxy benutzen und Mail-Inhalte trotz localhost-Adresse an den Proxy schicken.
+_OHNE_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 STANDARD_KATEGORIEN = {
     "persoenlich": "Von einem echten Menschen persönlich geschrieben (Familie, Freunde, Kollegen, Schule, Nachbarn)",
@@ -62,8 +67,21 @@ def _post(url: str, daten: dict, timeout: float = 300) -> dict:
     anfrage = urllib.request.Request(
         url, data=json.dumps(daten).encode(), headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(anfrage, timeout=timeout) as antwort:
+    with _oeffne(anfrage, timeout) as antwort:
         return json.loads(antwort.read())
+
+
+def _oeffne(anfrage, timeout: float):
+    """Öffnet eine Verbindung zu Ollama, direkt und nie über einen Proxy."""
+    try:
+        return _OHNE_PROXY.open(anfrage, timeout=timeout)
+    except urllib.error.HTTPError:
+        raise
+    except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+        url = anfrage if isinstance(anfrage, str) else anfrage.full_url
+        basis = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(url))
+        raise SystemExit(f"Ollama ist unter {basis} nicht erreichbar ({getattr(e, 'reason', e)}). "
+                         "Bitte die Ollama-App öffnen oder 'ollama serve' starten.") from None
 
 
 def mail_als_zustand(mail: dict, max_zeichen: int = 2500) -> dict:
@@ -97,14 +115,14 @@ class Klassifizierer:
         self._geladen = False
 
     def _modellgroesse(self) -> int:
-        with urllib.request.urlopen(f"{self.basis_url}/api/tags", timeout=30) as a:
+        with _oeffne(f"{self.basis_url}/api/tags", 30) as a:
             for m in json.loads(a.read())["models"]:
                 if m["name"] == self.modell or m["name"] == self.modell + ":latest":
                     return int(m["size"])
         raise SystemExit(f"Modell {self.modell} ist nicht installiert (ollama pull {self.modell}).")
 
     def _ist_schon_geladen(self) -> bool:
-        with urllib.request.urlopen(f"{self.basis_url}/api/ps", timeout=30) as a:
+        with _oeffne(f"{self.basis_url}/api/ps", 30) as a:
             namen = {m["name"] for m in json.loads(a.read()).get("models", [])}
         return self.modell in namen or self.modell + ":latest" in namen
 
@@ -129,7 +147,7 @@ class Klassifizierer:
         """Gibt den Speicher des Modells sofort frei."""
         try:
             _post(f"{self.basis_url}/api/generate", {"model": self.modell, "keep_alive": 0}, timeout=60)
-        except Exception:
+        except (Exception, SystemExit):
             pass
         self._geladen = False
 
@@ -145,7 +163,7 @@ class Klassifizierer:
         self.waechter.pause_nach(dauer)
         return Ergebnis(kat, sicher, frist, dauer, wk)
 
-    # --- Entscheidungsmodell (nimble & Co.) ---------------------------------
+    # --- Entscheidungsmodell (nimble & Co., ungetestet) ---------------------
     def _entscheidung(self, mail: dict):
         antwort = _post(f"{self.basis_url}/v1/systemone", {
             "model": self.modell,
@@ -165,7 +183,7 @@ class Klassifizierer:
         kat = a["kategorie"]["choice"]
         return kat, float(wk[kat]), float(a["frist"]["noul"]), wk
 
-    # --- Chatmodell (gemma4 & Co.) -----------------------------------------
+    # --- Chatmodell (qwen3 & Co.) -----------------------------------------
     def _chat(self, mail: dict):
         liste = "\n".join(f"- {k}: {v}" for k, v in self.kategorien.items())
         system = (

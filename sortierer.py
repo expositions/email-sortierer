@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import math
 import os
 import plistlib
 import sqlite3
@@ -29,26 +30,63 @@ from pathlib import Path
 
 from klassifizierer import Klassifizierer
 from postfach import DemoPostfach, ImapPostfach, mail_aufbereiten, passwort_aus_schluesselbund
-from ressourcen import platte_frei_anteil
+from ressourcen import nur_macos, platte_frei_anteil
 
 HIER = Path(__file__).resolve().parent
 DIENST = "email-sortierer"
+AUFBEWAHRUNG_TAGE = 180      # erledigte Vorschläge und Lauf-Einträge werden danach gelöscht
+MODI = ("auto", "pruefen", "posteingang")
 
 
 # --- Konfiguration und Datenbank -------------------------------------------
 def lade_konfig(pfad: Path) -> dict:
     if not pfad.exists():
         raise SystemExit(f"{pfad.name} fehlt. Bitte zuerst: python3 sortierer.py einrichten")
-    return json.loads(pfad.read_text())
+    try:
+        konfig = json.loads(pfad.read_text())
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"{pfad.name} ist kein gültiges JSON (Zeile {e.lineno}, Spalte {e.colno}): {e.msg}") from None
+    pruefe_konfig(konfig, pfad.name)
+    return konfig
+
+
+def pruefe_konfig(konfig: dict, name: str = "konfig.json") -> None:
+    """Prüft die Pflichtfelder, damit Fehler vor dem Lauf auffallen und nicht mittendrin."""
+    def fehler(text):
+        raise SystemExit(f"Fehler in {name}: {text}")
+    for feld in ("imap", "ki", "kategorien", "schwelle", "ordner_praefix"):
+        if feld not in konfig:
+            fehler(f"Feld '{feld}' fehlt (Vorlage: konfig.beispiel.json).")
+    for feld in ("server", "benutzer"):
+        if not konfig["imap"].get(feld):
+            fehler(f"Feld 'imap.{feld}' fehlt.")
+    for feld in ("modell", "backend"):
+        if not konfig["ki"].get(feld):
+            fehler(f"Feld 'ki.{feld}' fehlt.")
+    for feld in ("schwelle", "frist_schwelle"):
+        wert = konfig.get(feld, 0.5)
+        if not isinstance(wert, (int, float)) or not 0 <= wert <= 1:
+            fehler(f"'{feld}' muss eine Zahl zwischen 0 und 1 sein, ist aber {wert!r}.")
+    if not isinstance(konfig["kategorien"], dict) or not konfig["kategorien"]:
+        fehler("'kategorien' muss mindestens eine Kategorie enthalten.")
+    for kat, v in konfig["kategorien"].items():
+        if v.get("modus") not in MODI:
+            fehler(f"kategorien.{kat}.modus muss einer von {', '.join(MODI)} sein, ist aber {v.get('modus')!r}.")
+        if not v.get("beschreibung"):
+            fehler(f"kategorien.{kat}.beschreibung fehlt.")
+        if v.get("ordner") is None and v["modus"] != "posteingang":
+            fehler(f"kategorien.{kat} braucht einen 'ordner', weil modus nicht 'posteingang' ist.")
 
 
 class Daten:
     def __init__(self, pfad: Path):
-        pfad.parent.mkdir(parents=True, exist_ok=True)
-        neu = not pfad.exists()
-        self.db = sqlite3.connect(pfad)
-        if neu:
-            os.chmod(pfad, 0o600)
+        pfad.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        alte_umask = os.umask(0o077)       # Datenbank (und Journal) nur für dich lesbar
+        try:
+            self.db = sqlite3.connect(pfad)
+        finally:
+            os.umask(alte_umask)
+        os.chmod(pfad, 0o600)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS status (schluessel TEXT PRIMARY KEY, wert TEXT);
             CREATE TABLE IF NOT EXISTS verarbeitet (
@@ -60,6 +98,19 @@ class Daten:
                 grund TEXT, status TEXT DEFAULT 'offen', entschieden TEXT, zeit REAL);
             CREATE TABLE IF NOT EXISTS regeln (muster TEXT PRIMARY KEY, kategorie TEXT, zeit REAL);
         """)
+        self.aufraeumen()
+
+    def aufraeumen(self) -> None:
+        """Datensparsamkeit: Nach der Entscheidung werden Anzeigename und Betreff
+        gelöscht; nach AUFBEWAHRUNG_TAGE verschwinden erledigte Vorschläge und
+        Lauf-Einträge ganz. Die Tabelle 'verarbeitet' speichert keine Absender."""
+        grenze = time.time() - AUFBEWAHRUNG_TAGE * 86400
+        self.db.execute("UPDATE warteschlange SET anzeige_von=NULL, betreff=NULL "
+                        "WHERE status!='offen' AND (anzeige_von IS NOT NULL OR betreff IS NOT NULL)")
+        self.db.execute("DELETE FROM warteschlange WHERE status!='offen' AND zeit<?", (grenze,))
+        self.db.execute("DELETE FROM verarbeitet WHERE zeit<?", (grenze,))
+        self.db.execute("UPDATE verarbeitet SET absender=NULL WHERE absender IS NOT NULL")
+        self.db.commit()
 
     def status(self, k, standard=None):
         r = self.db.execute("SELECT wert FROM status WHERE schluessel=?", (k,)).fetchone()
@@ -86,6 +137,7 @@ class Daten:
 def oeffne_postfach(konfig: dict, demo: str | None):
     if demo:
         return DemoPostfach(demo), f"demo:{Path(demo).resolve()}"
+    nur_macos("Der Zugriff aufs echte Postfach")
     i = konfig["imap"]
     pw = passwort_aus_schluesselbund(DIENST, i["benutzer"])
     return ImapPostfach(i["server"], int(i.get("port", 993)), i["benutzer"], pw, i.get("posteingang", "INBOX")), \
@@ -116,8 +168,12 @@ def befehl_lauf(args):
     uids = uids[: int(konfig.get("max_mails_pro_lauf", 200))]
     z = Counter()
     start = time.monotonic()
+    fehlgeschlagen = 0
+    fortschritt = sys.stdout.isatty() and len(uids) > 1
     try:
-        for uid in uids:
+        for nr, uid in enumerate(uids, 1):
+            if fortschritt:
+                print(f"\r  Mail {nr} von {len(uids)} …", end="", flush=True)
             if daten.bekannt(postfach, uid):
                 continue
             roh = pf.hole(uid)
@@ -132,8 +188,14 @@ def befehl_lauf(args):
             else:
                 e = k.klassifiziere(m.fuer_ki())
                 kat, p, frist, quelle = e.kategorie, e.sicherheit, e.frist, "ki"
-            modus = kats[kat]["modus"]
-            ziel = zielordner(konfig, pf, kat)
+            if kat not in kats:              # Modell nennt eine unbekannte Kategorie: nichts bewegen
+                kat, quelle = "unbekannt", "ki"
+                modus, ziel = "posteingang", None
+            else:
+                modus = kats[kat]["modus"]
+                ziel = zielordner(konfig, pf, kat)
+            if isinstance(p, float) and math.isnan(p):
+                p = None                     # Sicherheit nicht berechenbar
 
             if kat not in konfig.get("frist_kategorien", list(kats)):
                 frist = 0.0
@@ -144,27 +206,34 @@ def befehl_lauf(args):
 
             if modus == "posteingang" or (quelle == "regel" and not ziel):
                 aktion = "bleibt"
-            elif ziel and (quelle == "regel" or (modus == "auto" and p >= konfig["schwelle"])):
+            elif ziel and (quelle == "regel" or (modus == "auto" and p is not None and p >= konfig["schwelle"])):
                 aktion = "verschoben"
             else:
                 aktion = "warteschlange"
                 grund = ("Kategorie mit hohem Risiko" if modus == "pruefen"
+                         else "Sicherheit unbekannt" if p is None
                          else f"Sicherheit {p:.0%} unter Schwelle")
 
             if not args.trocken:
-                if aktion == "verschoben":
-                    pf.verschiebe(uid, ziel)
-                elif aktion == "warteschlange":
+                if aktion == "verschoben" and not pf.verschiebe(uid, ziel):
+                    # Nicht als erledigt verbuchen: der nächste Lauf versucht es erneut.
+                    fehlgeschlagen += 1
+                    z[f"fehlgeschlagen: {kat}"] += 1
+                    continue
+                if aktion == "warteschlange":
                     daten.db.execute(
                         "INSERT INTO warteschlange (postfach, uid, absender, anzeige_von, betreff, vorschlag,"
                         " sicherheit, frist, grund, zeit) VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (postfach, uid, m.absender_adresse, m.von, m.betreff, kat, p,
                          int(frist >= konfig.get("frist_schwelle", 0.5)), grund, time.time()))
                 daten.db.execute("INSERT OR REPLACE INTO verarbeitet VALUES (?,?,?,?,?,?,?,?)",
-                                 (postfach, uid, time.time(), kat, p, quelle, aktion, m.absender_adresse))
-                daten.setze_status(f"{postfach}:letzte_uid", max(int(uid), letzte))
+                                 (postfach, uid, time.time(), kat, p, quelle, aktion, None))
+                if not fehlgeschlagen:       # nach einem Fehlschlag nicht über die Mail hinweg vorrücken
+                    daten.setze_status(f"{postfach}:letzte_uid", max(int(uid), letzte))
             z[f"{aktion}: {kat}" + (" (Regel)" if quelle == "regel" else "")] += 1
     finally:
+        if fortschritt:
+            print()
         k.entlade()
         pf.schliessen()
         daten.db.commit()
@@ -178,6 +247,9 @@ def befehl_lauf(args):
     print(f"Warten auf deine Abnahme: {offen}  →  python3 sortierer.py pruefen")
     if platte_frei_anteil() < 0.10:
         print(f"Hinweis: Festplatte nur noch {platte_frei_anteil():.0%} frei.")
+    if fehlgeschlagen:
+        raise SystemExit(f"{fehlgeschlagen} Mails konnten nicht verschoben werden (Server lehnte MOVE ab). "
+                         "Sie bleiben im Posteingang und werden beim nächsten Lauf erneut versucht.")
 
 
 # --- pruefen ----------------------------------------------------------------
@@ -204,9 +276,11 @@ def befehl_pruefen(args):
         for i, z in nummern.items():
             ziel = entscheidung[z[0]]
             markierung = "*" if ziel != z[6] else " "
-            print(f"{i:3}{markierung} {ziel:19} {z[7]:4.0%} {'⚑' if z[8] else ' '} "
+            sicherheit = "   ?" if z[7] is None else f"{z[7]:4.0%}"
+            print(f"{i:3}{markierung} {ziel:19} {sicherheit} {'⚑' if z[8] else ' '} "
                   f"{_kurz(z[4], 32):32}  {_kurz(z[5], 48)}")
-        print("\nKategorien: " + "  ".join(f"{n}={k}" for n, k in kuerzel.items()) + "  b=bleibt im Posteingang")
+        print("\n* = von dir geändert   ⚑ = Frist erkannt (Mail hat ein Fähnchen)")
+        print("Kategorien: " + "  ".join(f"{n}={k}" for n, k in kuerzel.items()) + "  b=bleibt im Posteingang")
         e = input("Enter = so übernehmen | 'Nr Kategorie' ändern (z. B. '3 7' oder '3,5 b') | q = abbrechen: ").strip()
         if e == "":
             break
@@ -233,9 +307,10 @@ def befehl_pruefen(args):
             if not pf.existiert(uid):
                 status = "schon_bewegt"
             elif ziel_kat != "bleibt":
-                ordner = zielordner(konfig, pf, ziel_kat)
-                if ordner:
-                    pf.verschiebe(uid, ordner)
+                ordner = zielordner(konfig, pf, ziel_kat) if ziel_kat in konfig["kategorien"] else None
+                if ordner and not pf.verschiebe(uid, ordner):
+                    z["fehlgeschlagen (bleibt offen)"] += 1
+                    continue
             daten.db.execute("UPDATE warteschlange SET status=?, entschieden=? WHERE nr=?", (status, ziel_kat, nr))
             z[status] += 1
             if status == "korrigiert" and ziel_kat != "bleibt" and absender:
@@ -245,10 +320,11 @@ def befehl_pruefen(args):
         daten.db.commit()
     print("Erledigt: " + ", ".join(f"{v} {k}" for k, v in z.items()))
     regeln_vorschlagen(daten, korrigiert)
+    daten.aufraeumen()
 
 
 def regeln_vorschlagen(daten: Daten, korrigiert: list):
-    """Schritt 9: Regeln nur mit deiner Zustimmung."""
+    """Regeln entstehen nur mit deiner Zustimmung (Schritt 9 in ANALYSE.md)."""
     vorschlaege = dict(korrigiert)
     # Absender, die mindestens 3-mal ohne Korrektur gleich abgenommen wurden
     for absender, kat, n in daten.db.execute(
@@ -271,9 +347,9 @@ def regeln_vorschlagen(daten: Daten, korrigiert: list):
 def befehl_regeln(args):
     daten = Daten(datenpfad(args))
     if args.loeschen:
-        daten.db.execute("DELETE FROM regeln WHERE muster=?", (args.loeschen,))
+        n = daten.db.execute("DELETE FROM regeln WHERE muster=?", (args.loeschen,)).rowcount
         daten.db.commit()
-        print(f"Regel {args.loeschen} gelöscht.")
+        print(f"Regel {args.loeschen} gelöscht." if n else f"Keine Regel {args.loeschen} gefunden.")
     zeilen = daten.db.execute("SELECT muster, kategorie FROM regeln ORDER BY kategorie, muster").fetchall()
     print(f"{len(zeilen)} Regeln")
     for muster, kat in zeilen:
@@ -288,7 +364,7 @@ def befehl_bericht(args):
     for kat, aktion, n in daten.db.execute(
             "SELECT kategorie, aktion, COUNT(*) FROM verarbeitet WHERE zeit>? GROUP BY 1,2 ORDER BY 1,2", (seit,)):
         print(f"  {n:5}  {kat:20} {aktion}")
-    print("\nDeine Abnahmen je vorgeschlagener Kategorie (Schritt 11):")
+    print("\nDeine Entscheidungen in 'pruefen' je vorgeschlagener Kategorie:")
     for kat, ok, alle in daten.db.execute(
             "SELECT vorschlag, SUM(status='angenommen'), COUNT(*) FROM warteschlange "
             "WHERE status IN ('angenommen','korrigiert') GROUP BY vorschlag"):
@@ -307,6 +383,7 @@ def befehl_bericht(args):
 def befehl_einrichten(args):
     ziel = Path(args.konfig)
     konfig = json.loads((HIER / "konfig.beispiel.json").read_text()) if not ziel.exists() else json.loads(ziel.read_text())
+    nur_macos("Das Einrichten")
     i = konfig["imap"]
     i["server"] = input(f"IMAP-Server [{i['server']}]: ").strip() or i["server"]
     i["port"] = int(input(f"Port [{i['port']}]: ").strip() or i["port"])
@@ -323,6 +400,7 @@ def befehl_einrichten(args):
                                            capture_output=True).returncode != 0:
         raise SystemExit("Konnte das Passwort nicht im Schlüsselbund speichern: " + r.stderr.strip())
     ziel.write_text(json.dumps(konfig, indent=2, ensure_ascii=False))
+    os.chmod(ziel, 0o600)        # enthält Server und Benutzername
     print("Teste Verbindung …")
     pf = ImapPostfach(i["server"], i["port"], i["benutzer"], passwort_aus_schluesselbund(DIENST, i["benutzer"]),
                       i.get("posteingang", "INBOX"))
@@ -332,9 +410,12 @@ def befehl_einrichten(args):
 
 
 def befehl_zeitplan(args):
+    nur_macos("Der Zeitplan")
     ziel = Path.home() / "Library" / "LaunchAgents" / "local.email-sortierer.plist"
     log = HIER / "daten" / "lauf.log"
-    log.parent.mkdir(exist_ok=True)
+    log.parent.mkdir(mode=0o700, exist_ok=True)
+    log.touch(mode=0o600, exist_ok=True)
+    os.chmod(log, 0o600)
     plist = {
         "Label": "local.email-sortierer",
         "ProgramArguments": [sys.executable, str(HIER / "sortierer.py"), "lauf", "--konfig", str(Path(args.konfig).resolve())],
@@ -349,24 +430,45 @@ def befehl_zeitplan(args):
     print(f"Zeitplan geschrieben: {ziel}")
     print(f"Aktivieren:   launchctl load {ziel}")
     print(f"Deaktivieren: launchctl unload {ziel}")
+    print(f"Protokoll (nur Zählwerte und Fehlermeldungen): {log}")
+
+
+BEISPIELE = """Beispiele:
+  python3 sortierer.py einrichten          Zugang eintragen (einmalig)
+  python3 sortierer.py lauf --trocken      zählen, ohne etwas zu ändern
+  python3 sortierer.py pruefen             Vorschläge abnehmen
+
+Ausprobieren ohne Postfach (erfundene Test-Mails):
+  python3 testdaten/erzeuge_demo.py /tmp/demo
+  python3 sortierer.py --konfig konfig.beispiel.json --demo /tmp/demo lauf
+
+Anleitung: README.md · Fehler melden: https://github.com/expositions/email-sortierer/issues"""
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--konfig", default=str(HIER / "konfig.json"))
-    ap.add_argument("--demo", help="Ordner mit Test-Mails statt echtem Postfach")
-    sub = ap.add_subparsers(dest="befehl", required=True)
-    sub.add_parser("einrichten")
-    lauf = sub.add_parser("lauf")
+    ap = argparse.ArgumentParser(description=__doc__, epilog=BEISPIELE,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--konfig", default=str(HIER / "konfig.json"),
+                    help="Pfad zur Konfiguration (Standard: konfig.json neben sortierer.py)")
+    ap.add_argument("--demo", metavar="ORDNER", help="Ordner mit Test-Mails (.eml) statt echtem Postfach")
+    sub = ap.add_subparsers(dest="befehl", required=True, metavar="BEFEHL")
+    sub.add_parser("einrichten", help="IMAP-Zugang eintragen, Passwort in den Schlüsselbund legen")
+    lauf = sub.add_parser("lauf", help="neue Mails sortieren (Ausgabe nur Zählwerte)")
     lauf.add_argument("--trocken", action="store_true", help="nur zählen, nichts verschieben")
-    sub.add_parser("pruefen")
-    r = sub.add_parser("regeln")
-    r.add_argument("--loeschen", metavar="MUSTER")
-    sub.add_parser("bericht")
-    sub.add_parser("zeitplan")
+    sub.add_parser("pruefen", help="Vorschläge abnehmen oder korrigieren")
+    r = sub.add_parser("regeln", help="feste Absender-Regeln anzeigen oder löschen")
+    r.add_argument("--loeschen", metavar="MUSTER", help="Regel löschen, z. B. --loeschen @example.org")
+    sub.add_parser("bericht", help="Zahlen der letzten 30 Tage und Tipps zum Nachjustieren")
+    sub.add_parser("zeitplan", help="automatischen Lauf alle 30 Minuten einrichten (launchd)")
     args = ap.parse_args()
-    {"einrichten": befehl_einrichten, "lauf": befehl_lauf, "pruefen": befehl_pruefen,
-     "regeln": befehl_regeln, "bericht": befehl_bericht, "zeitplan": befehl_zeitplan}[args.befehl](args)
+    befehle = {"einrichten": befehl_einrichten, "lauf": befehl_lauf, "pruefen": befehl_pruefen,
+               "regeln": befehl_regeln, "bericht": befehl_bericht, "zeitplan": befehl_zeitplan}
+    try:
+        befehle[args.befehl](args)
+    except KeyboardInterrupt:
+        raise SystemExit("\nAbgebrochen. Bereits sortierte Mails bleiben verbucht; erneut starten ist sicher.") from None
+    except EOFError:
+        raise SystemExit("\nKeine Eingabe möglich. Diesen Befehl bitte in einem Terminal aufrufen.") from None
 
 
 if __name__ == "__main__":

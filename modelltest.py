@@ -1,6 +1,6 @@
 """Vergleicht lokale Modelle auf den erfundenen Test-Mails.
 
-Aufruf:  python3 modelltest.py [nimble:9b=entscheidung gemma4:e4b=chat ...]
+Aufruf:  python3 modelltest.py [qwen3:4b-instruct=chat granite4:micro-h=chat ...]
 """
 
 import json
@@ -66,8 +66,11 @@ def main():
         modell, backend = p.split("=")
         print(f"\n== {modell} ({backend}) ==")
         ergebnisse.append(teste(modell, backend))
-    (HIER / "testdaten" / "modelltest_ergebnis.json").write_text(
-        json.dumps(ergebnisse, indent=2, ensure_ascii=False, default=str))
+    # Ergebnisse anderer Modelle behalten: die Tests brauchen den Eintrag für qwen3:4b-instruct.
+    datei = HIER / "testdaten" / "modelltest_ergebnis.json"
+    neu = {e["modell"] for e in ergebnisse}
+    alt = [e for e in json.loads(datei.read_text()) if e["modell"] not in neu] if datei.exists() else []
+    datei.write_text(json.dumps(alt + ergebnisse, indent=2, ensure_ascii=False, default=str))
     print("\n== Zusammenfassung ==")
     for e in ergebnisse:
         print(f"{e['modell']:18} Kategorie {e['genauigkeit']:.0%}  Frist {e['frist_genauigkeit']:.0%}  "

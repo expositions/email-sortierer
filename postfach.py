@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import email
 import email.policy
+import email.utils
 import imaplib
 import json
 import re
@@ -124,8 +125,16 @@ def _imap_name(name: str) -> str:
 class ImapPostfach:
     def __init__(self, server: str, port: int, benutzer: str, passwort: str, posteingang: str = "INBOX"):
         self.posteingang = posteingang
-        self.imap = imaplib.IMAP4_SSL(server, port, ssl_context=ssl.create_default_context())
-        self.imap.login(benutzer, passwort)
+        try:
+            self.imap = imaplib.IMAP4_SSL(server, port, ssl_context=ssl.create_default_context())
+        except (OSError, imaplib.IMAP4.error) as e:
+            raise SystemExit(f"Keine Verbindung zum IMAP-Server {server}:{port} ({e}). "
+                             "Server, Port und Internetverbindung prüfen.") from None
+        try:
+            self.imap.login(benutzer, passwort)
+        except imaplib.IMAP4.error:
+            raise SystemExit("Anmeldung am IMAP-Server abgelehnt. Benutzername oder Passwort stimmen nicht; "
+                             "neu eintragen mit: python3 sortierer.py einrichten") from None
         typ, daten = self.imap.capability()
         self.faehigkeiten = set(daten[0].decode().upper().split())
         if "MOVE" not in self.faehigkeiten:
@@ -170,7 +179,10 @@ class ImapPostfach:
         typ, daten = self.imap.uid("FETCH", uid, "(RFC822.SIZE)")
         if typ != "OK" or not daten or daten[0] is None:
             return None
-        groesse = int(re.search(rb"RFC822.SIZE (\d+)", daten[0]).group(1))
+        treffer = re.search(rb"RFC822.SIZE (\d+)", daten[0] if isinstance(daten[0], bytes) else b"")
+        if not treffer:
+            return None
+        groesse = int(treffer.group(1))
         teil = "BODY.PEEK[]" if groesse <= MAX_VOLL_BYTES else f"BODY.PEEK[]<0.{TEIL_BYTES}>"
         typ, daten = self.imap.uid("FETCH", uid, f"({teil})")
         for d in daten:
@@ -191,8 +203,9 @@ class ImapPostfach:
         self.imap.uid("STORE", uid, "+FLAGS", "(\\Flagged)")
 
     def schliessen(self):
+        # Bewusst kein CLOSE: CLOSE würde Mails, die ein anderes Mailprogramm als
+        # gelöscht markiert hat, endgültig entfernen (Expunge). LOGOUT tut das nicht.
         try:
-            self.imap.close()
             self.imap.logout()
         except Exception:
             pass
@@ -214,8 +227,14 @@ class DemoPostfach:
     def ordnerpfad(self, teile):
         return "/".join(teile)
 
+    def _innen(self, pfad) -> Path:
+        ziel = (self.wurzel / pfad).resolve()
+        if not ziel.is_relative_to(self.wurzel.resolve()):
+            raise SystemExit(f"Ordnername {pfad!r} zeigt aus dem Demo-Ordner heraus.")
+        return ziel
+
     def stelle_ordner_sicher(self, pfad):
-        (self.wurzel / pfad).mkdir(parents=True, exist_ok=True)
+        self._innen(pfad).mkdir(parents=True, exist_ok=True)
 
     def neue_uids(self, nach_uid, seit_tagen):
         uids = sorted(int(p.stem) for p in self.eingang.glob("*.eml"))
@@ -230,7 +249,7 @@ class DemoPostfach:
 
     def verschiebe(self, uid, ziel):
         self.stelle_ordner_sicher(ziel)
-        shutil.move(str(self.eingang / f"{uid}.eml"), str(self.wurzel / ziel / f"{uid}.eml"))
+        shutil.move(str(self.eingang / f"{uid}.eml"), str(self._innen(ziel) / f"{uid}.eml"))
         return True
 
     def faehnchen(self, uid):

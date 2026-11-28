@@ -15,10 +15,17 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 RESERVE = 0.10
 GIB = 2**30
+
+
+def nur_macos(was: str) -> None:
+    """Bricht mit einer verständlichen Meldung ab, wenn nicht macOS läuft."""
+    if sys.platform != "darwin":
+        raise SystemExit(f"{was} geht nur unter macOS (Schlüsselbund, vm_stat, launchd).")
 
 
 def ram_gesamt() -> int:
@@ -57,6 +64,7 @@ class Waechter:
         self.reserve = reserve
         self.max_warten_s = max_warten_s
         self.ausgabe = ausgabe
+        nur_macos("Der Ressourcen-Wächter")
         self.gesamt = ram_gesamt()
         self.min_frei = int(self.gesamt * reserve)
         self.messungen: list[tuple[float, float]] = []  # (RAM frei Anteil, CPU-Last Anteil)

@@ -7,6 +7,11 @@
 - Testdaten: 48 **erfundene** Mails (`testdaten/testmails.jsonl`), je 6 pro Kategorie, auf
   Deutsch und Englisch. Dabei sind auch schwere Fälle: Phishing im Bank-Look, ein
   Chef-Betrug, Werbung der eigenen Bank und eine Systemnachricht, die nach Rechnung klingt.
+  Nach dem Test wurden alle Absender-Domains durch reservierte `.example`-Domains ersetzt
+  (z. B. `stadtwerke-nordheim.example` statt `.de`, `freemail.example` statt großer
+  Freemail-Anbieter), damit keine Adresse einer echten Person oder Firma im Repository steht.
+  Die gespeicherten Modellantworten stammen noch aus dem Lauf mit den alten Domains;
+  mit den neuen Domains ist das Modell **nicht nachgetestet**.
 - Jedes Modell lief allein. Danach wurde es entladen, und der Ressourcen-Wächter war aktiv.
 
 ## Auswahl der Kandidaten
@@ -29,11 +34,15 @@ berechnet, nicht vom Modell selbst geschätzt.
 | | qwen3:4b-instruct | granite4:micro-h |
 |---|---|---|
 | Kategorie richtig | **47 / 48 (98 %)** | 27 / 48 (56 %) |
-| Frist richtig (Fähnchen nur in Kategorien, wo Fristen zählen) | **44 / 48 (92 %)** | 41 / 48 (85 %) |
+| Frist richtig (Fähnchen nur in Kategorien, wo Fristen zählen)¹ | **44 / 48 (92 %)** | 41 / 48 (85 %) |
 | Zeit pro Mail (Median) | **0,8 s** | 1,3 s |
 | Bei Schwelle 0,9 automatisch einsortiert | 85 % | 65 % |
 | … davon falsch | 1 | 13 |
 | Niedrigster freier RAM während des Tests | 11 % | 15 % |
+
+¹ So zählt auch `modelltest.py`. Der Wert `frist_genauigkeit` in
+`testdaten/modelltest_ergebnis.json` (0,79 für qwen3, also 38 / 48) stammt aus einer früheren
+Zählweise, die die rohe Antwort des Modells ohne diese Einschränkung bewertet hat.
 
 granite4 schob fast alles in „Verträge/Ämter“ und ist damit unbrauchbar.
 
