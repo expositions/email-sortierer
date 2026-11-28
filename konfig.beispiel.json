@@ -1,0 +1,29 @@
+{
+  "imap": {
+    "server": "imap.example.org",
+    "port": 993,
+    "benutzer": "du@example.org",
+    "posteingang": "INBOX"
+  },
+  "ki": {
+    "modell": "qwen3:4b-instruct",
+    "backend": "chat",
+    "ollama_url": "http://localhost:11434"
+  },
+  "schwelle": 0.9,
+  "frist_schwelle": 0.5,
+  "frist_kategorien": ["persoenlich", "finanzen", "vertraege_behoerden", "termine_reisen"],
+  "erster_lauf_tage": 14,
+  "max_mails_pro_lauf": 200,
+  "ordner_praefix": "Sortiert",
+  "kategorien": {
+    "persoenlich":         {"ordner": null,                 "modus": "posteingang", "beschreibung": "Von einem echten Menschen persönlich geschrieben (Familie, Freunde, Kollegen, Schule, Nachbarn)"},
+    "finanzen":            {"ordner": "Finanzen",           "modus": "pruefen",     "beschreibung": "Rechnung, Zahlung, Mahnung, Kontoauszug, Steuerbescheid, Erstattung"},
+    "vertraege_behoerden": {"ordner": "Vertraege-Aemter",   "modus": "pruefen",     "beschreibung": "Vertrag, Versicherung, Miete, Kündigung, Behörde, Amt, Krankenkasse"},
+    "termine_reisen":      {"ordner": "Termine-Reisen",     "modus": "pruefen",     "beschreibung": "Termin, Einladung, Buchung, Ticket, Reise, Check-in, Reservierung"},
+    "benachrichtigungen":  {"ordner": "Benachrichtigungen", "modus": "auto",        "beschreibung": "Echte automatische Statusmeldung eines Dienstes: Versand, Paketstatus, neuer Login, Passwort wurde geändert, Speicherstand, Forum. Fordert nie zur Eingabe von Passwort oder Zahlung auf"},
+    "newsletter":          {"ordner": "Newsletter",         "modus": "auto",        "beschreibung": "Abonnierter Newsletter, Rundbrief, Blog, Digest mit redaktionellem Inhalt"},
+    "werbung":             {"ordner": "Werbung",            "modus": "auto",        "beschreibung": "Werbung, Rabatt, Gutschein, Sonderangebot, Verkaufsaktion"},
+    "verdacht":            {"ordner": "Verdacht",           "modus": "pruefen",     "beschreibung": "Spam, Phishing oder Betrug: verlangt Passwort, Zugangsdaten, Zahlung oder Gutscheincodes, droht mit Sperrung, verspricht Gewinne, fremde oder verdächtige Absender-Domain"}
+  }
+}

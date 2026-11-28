@@ -1,0 +1,7 @@
+konfig.json
+daten/
+testdaten/demo-postfach/
+__pycache__/
+.claude/
+.DS_Store
+*.log
