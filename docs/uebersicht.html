@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>E-Mail-Sortierer – Übersicht</title>
+<style>
+body{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;color:#1f1e1b;background:#fff;margin:0;padding:28px 32px;width:736px}
+.lbl{font-size:13px;color:#52514e;margin:0 0 8px}
+.cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:26px}
+.col{border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.5}
+.col h3{font-size:14px;margin:0 0 6px;font-weight:600}
+.col ol{margin:0;padding-left:18px}
+.bar{display:flex;height:34px;border-radius:8px;overflow:hidden;gap:2px}
+.bar div{display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600}
+.lg{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:#52514e;margin-top:8px}
+.lg span{display:flex;align-items:center;gap:5px}
+.sq{width:10px;height:10px;border-radius:2px;display:inline-block}
+.mrow{display:grid;grid-template-columns:150px minmax(0,1fr) 120px;align-items:center;gap:10px;font-size:13px;margin:6px 0}
+.track{height:16px;background:#f1efe8;border-radius:4px;overflow:hidden;position:relative}
+.hint{font-size:12px;color:#898781;margin:4px 0 26px}
+</style>
+</head>
+<body>
+<p class="lbl">Arbeitsschritte nach Einstufung</p>
+<div class="cols">
+  <div class="col" style="background:#E1F5EE;color:#085041">
+    <h3 style="color:#04342C">Voll automatisch</h3>
+    <ol><li>Mails abrufen (ungelesen bleibt ungelesen)</li><li>Aufbereiten</li><li>Feste Regeln anwenden</li><li>KI: Kategorie + Sicherheit</li><li>Frist-Fähnchen setzen</li><li>Newsletter, Werbung, Benachrichtigungen verschieben</li><li>Bericht nur mit Zahlen</li></ol>
+  </div>
+  <div class="col" style="background:#FAEEDA;color:#633806">
+    <h3 style="color:#412402">Mit Abnahme</h3>
+    <ol><li>Unsichere Fälle</li><li>Finanzen, Verträge/Ämter, Termine/Reisen</li><li>Spam/Phishing in Quarantäne</li><li>Neue Absender-Regeln lernen</li><li>Schwellwerte nachjustieren</li></ol>
+  </div>
+  <div class="col" style="background:#FAECE7;color:#712B13">
+    <h3 style="color:#4A1B0C">Nur menschlich</h3>
+    <ol><li>Kategorien festlegen</li><li>Zugang + Passwort</li><li>Persönliche Mails</li><li>Löschen</li><li>Antworten, Weiterleiten</li><li>Newsletter abbestellen</li></ol>
+  </div>
+</div>
+
+<p class="lbl">Auswirkung auf 48 erfundene Test-Mails</p>
+<div class="bar">
+  <div style="flex:17;background:#1D9E75;color:#fff">17 automatisch</div>
+  <div style="flex:1;background:#E24B4A;color:#fff">1</div>
+  <div style="flex:6;background:#B4B2A9;color:#2C2C2A">6 bleiben</div>
+  <div style="flex:24;background:#EF9F27;color:#412402">24 zur Abnahme (alle Vorschläge richtig)</div>
+</div>
+<div class="lg">
+  <span><span class="sq" style="background:#1D9E75"></span>automatisch richtig 17</span>
+  <span><span class="sq" style="background:#E24B4A"></span>automatisch falsch 1 (Phishing)</span>
+  <span><span class="sq" style="background:#B4B2A9"></span>bleibt im Posteingang 6</span>
+  <span><span class="sq" style="background:#EF9F27"></span>wartet auf Abnahme 24</span>
+  <span>13 Frist-Fähnchen, 3 davon unnötig</span>
+</div>
+<div class="bar" style="margin-top:12px;height:26px">
+  <div style="flex:27;background:#9FE1CB;color:#085041">27 + 1 falsch, wenn Termine/Reisen und Verdacht auf auto</div>
+  <div style="flex:6;background:#D3D1C7;color:#2C2C2A">6</div>
+  <div style="flex:14;background:#FAC775;color:#412402">14</div>
+</div>
+<p class="hint">Obere Leiste: Standardeinstellung. Untere Leiste: Variante mit mehr Automatik.</p>
+
+<p class="lbl">Modellvergleich (lokal, Ollama, Apple M5 mit 16 GB)</p>
+<div class="mrow"><b>qwen3:4b-instruct</b><div class="track"><div style="width:98%;height:100%;background:#1D9E75"></div></div><span>98 % · 0,8 s/Mail</span></div>
+<div class="mrow"><span>granite4:micro-h</span><div class="track"><div style="width:56%;height:100%;background:#B4B2A9"></div></div><span>56 % · 1,3 s/Mail</span></div>
+<div class="mrow"><span style="color:#898781">RAM-Reserve</span><div class="track"><div style="width:11%;height:100%;background:#378ADD"></div><div style="position:absolute;left:10%;top:0;bottom:0;width:2px;background:#E24B4A"></div></div><span style="color:#898781">min. 11 % frei</span></div>
+<p class="hint" style="margin-bottom:0">Rote Linie: 10-%-Grenze. Darunter lädt der Wächter kein Modell.</p>
+</body>
+</html>
