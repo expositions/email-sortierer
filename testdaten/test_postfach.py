@@ -47,8 +47,8 @@ class FalscherImap:
             return "OK", [(b"5 (UID 5 BODY[] {400}", HTML_MAIL), b")"]
         return "OK", [b""]
 
-    def close(self): pass
-    def logout(self): pass
+    def close(self): self.befehle.append(("CLOSE",))
+    def logout(self): self.befehle.append(("LOGOUT",))
 
 
 class TestPostfach(unittest.TestCase):
@@ -73,8 +73,26 @@ class TestPostfach(unittest.TestCase):
             pf.verschiebe("5", ziel)
             self.assertIn(("CREATE", '"Sortiert.Werbung"'), pf.imap.befehle)
             self.assertIn(("MOVE", "5", '"Sortiert.Werbung"'), pf.imap.befehle)
+            pf.schliessen()
             befehle = {b[0] for b in pf.imap.befehle}
-            self.assertFalse(befehle & {"EXPUNGE", "COPY"})    # nie löschen
+            self.assertFalse(befehle & {"EXPUNGE", "COPY", "CLOSE"})    # nie löschen, auch nicht per CLOSE
+            self.assertIn("LOGOUT", befehle)
+
+    def test_falsches_passwort_gibt_klare_meldung(self):
+        class Abgelehnt(FalscherImap):
+            def login(self, u, p): raise postfach.imaplib.IMAP4.error("AUTHENTICATIONFAILED")
+        with mock.patch.object(postfach.imaplib, "IMAP4_SSL", Abgelehnt):
+            with self.assertRaises(SystemExit) as e:
+                postfach.ImapPostfach("s", 993, "u", "p")
+        self.assertIn("einrichten", str(e.exception))
+
+    def test_demo_ordner_bleibt_im_demo_verzeichnis(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "posteingang").mkdir()
+            pf = postfach.DemoPostfach(tmp)
+            with self.assertRaises(SystemExit):
+                pf.stelle_ordner_sicher("../ausserhalb")
 
     def test_ohne_move_bricht_ab(self):
         class OhneMove(FalscherImap):
